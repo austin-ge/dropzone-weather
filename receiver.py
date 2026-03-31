@@ -115,50 +115,71 @@ def cardinal_direction(degrees):
     return directions[idx]
 
 
+def render_wind_direction(value):
+    try:
+        degrees = float(value)
+    except (TypeError, ValueError):
+        return render_value(value)
+    if degrees.is_integer():
+        degrees_text = str(int(degrees))
+    else:
+        degrees_text = ('{:.1f}'.format(degrees)).rstrip('0').rstrip('.')
+    return html.escape(f'{degrees_text}° {cardinal_direction(degrees)}')
+
+
 def format_window_label(window_start, window_end):
     return f"{window_start.strftime('%H:%M')}–{window_end.strftime('%H:%M')}"
 
 
-def render_windows_table(windows):
-    if not windows:
-        return '''
-        <section class="details">
-          <h2>Wind Windows</h2>
-          <p>No completed daytime wind windows yet today.</p>
-        </section>
-        '''
-
+def render_windows_rows(windows):
     rows = []
-    for window in sorted(windows, key=lambda item: item['window_start'], reverse=True):
+    for idx, window in enumerate(sorted(windows, key=lambda item: item['window_start'], reverse=True)):
         start = datetime.fromisoformat(window['window_start'])
         end = datetime.fromisoformat(window['window_end'])
         rows.append(
-            '<tr><td>{}</td><td>{:.1f} mph</td><td>{:.1f} mph</td><td>{}</td></tr>'.format(
-                html.escape(format_window_label(start, end)),
-                float(window['avg_windspeed_mph']),
-                float(window['max_gust_mph']),
-                html.escape(cardinal_direction(float(window['avg_winddir']))),
+            '''<tr id="window-row-{idx}">
+<td data-field="time">{time_label}</td>
+<td data-field="avg">{avg:.1f} mph</td>
+<td data-field="gust">{gust:.1f} mph</td>
+<td data-field="dir">{direction}</td>
+</tr>'''.format(
+                idx=idx,
+                time_label=html.escape(format_window_label(start, end)),
+                avg=float(window['avg_windspeed_mph']),
+                gust=float(window['max_gust_mph']),
+                direction=html.escape(cardinal_direction(float(window['avg_winddir']))),
             )
         )
+    return ''.join(rows)
+
+
+def render_windows_table(windows):
+    if not windows:
+        empty_state = '<p id="windows-empty">No completed daytime wind windows yet today.</p>'
+        rows = ''
+    else:
+        empty_state = '<p id="windows-empty" hidden>No completed daytime wind windows yet today.</p>'
+        rows = render_windows_rows(windows)
 
     return '''
     <section class="details wind-windows">
       <h2>Wind Windows</h2>
-      <table>
+      {empty_state}
+      <table id="wind-windows-table">
         <thead>
           <tr><th>Time</th><th>Avg Wind</th><th>Max Gust</th><th>Dir</th></tr>
         </thead>
-        <tbody>{rows}</tbody>
+        <tbody id="windows-body">{rows}</tbody>
       </table>
     </section>
-    '''.format(rows=''.join(rows))
+    '''.format(empty_state=empty_state, rows=rows)
 
 
 def render_dashboard(latest):
     windows = get_today_windows()
     if latest is None:
         body = '''
-        <div class="empty">
+        <div class="empty" id="empty-state">
           <h1>Weather Receiver</h1>
           <p>No weather data received yet.</p>
         </div>
@@ -168,25 +189,28 @@ def render_dashboard(latest):
         summary_cards = []
         for key in SUMMARY_FIELDS:
             if key in latest:
+                summary_value = render_wind_direction(latest.get(key)) if key == 'winddir' else render_value(latest.get(key))
                 summary_cards.append('''
                 <div class="card">
                   <div class="label">{label}</div>
-                  <div class="value">{value}</div>
+                  <div class="value" id="val-{key}">{value}</div>
                 </div>
-                '''.format(label=html.escape(humanize_key(key)), value=render_value(latest.get(key))))
+                '''.format(key=html.escape(key), label=html.escape(humanize_key(key)), value=summary_value))
 
         details_rows = []
         for key in sorted(latest.keys()):
+            value = render_wind_direction(latest.get(key)) if key == 'winddir' else render_value(latest.get(key))
             details_rows.append(
-                '<tr><th>{}</th><td>{}</td></tr>'.format(
-                    html.escape(humanize_key(key)), render_value(latest.get(key))
+                '<tr><th>{}</th><td id="detail-{}">{}</td></tr>'.format(
+                    html.escape(humanize_key(key)), html.escape(key), value
                 )
             )
 
         body = '''
         <header>
           <h1>Weather Station Dashboard</h1>
-          <p>Last received: {received}</p>
+          <p>Last received: <span id="detail-received-at-display">{received}</span></p>
+          <p class="update-status" id="last-updated">updated just now</p>
         </header>
         <section class="grid">{cards}</section>
         {windows_table}
@@ -201,12 +225,12 @@ def render_dashboard(latest):
             rows=''.join(details_rows),
         )
 
+    bootstrap_json = json.dumps(latest if latest is not None else {})
     return '''<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="15">
   <title>Weather Station</title>
   <style>
     body {{ font-family: Arial, sans-serif; margin: 0; padding: 2rem; background: #0f172a; color: #e2e8f0; }}
@@ -217,14 +241,149 @@ def render_dashboard(latest):
     .label {{ font-size: 0.9rem; color: #94a3b8; margin-bottom: 0.5rem; }}
     .value {{ font-size: 1.5rem; font-weight: bold; }}
     .details {{ background: #1e293b; border-radius: 14px; padding: 1rem; overflow-x: auto; margin-bottom: 2rem; }}
+    .update-status {{ margin-top: 0.35rem; color: #94a3b8; font-size: 0.95rem; }}
     table {{ width: 100%; border-collapse: collapse; }}
     th, td {{ text-align: left; padding: 0.75rem; border-bottom: 1px solid #334155; }}
     th {{ color: #93c5fd; width: 35%; }}
     thead th {{ width: auto; }}
+    [hidden] {{ display: none !important; }}
   </style>
 </head>
-<body>{body}</body>
-</html>'''.format(body=body)
+<body>
+{body}
+<script>
+(() => {{
+  const summaryFields = {summary_fields};
+  let lastWeatherFetchAt = Date.now();
+  let latestWeather = {bootstrap_json};
+
+  function ordinal(day) {{
+    if (day > 3 && day < 21) return 'th';
+    switch (day % 10) {{
+      case 1: return 'st';
+      case 2: return 'nd';
+      case 3: return 'rd';
+      default: return 'th';
+    }}
+  }}
+
+  function formatHumanDate(value) {{
+    if (!value) return '—';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    const weekday = new Intl.DateTimeFormat(undefined, {{ weekday: 'long' }}).format(date);
+    const month = new Intl.DateTimeFormat(undefined, {{ month: 'long' }}).format(date);
+    const day = date.getDate();
+    const time = new Intl.DateTimeFormat(undefined, {{ hour: 'numeric', minute: '2-digit' }}).format(date);
+    return `${{weekday}}, ${{month}} ${{day}}${{ordinal(day)}} — ${{time}}`;
+  }}
+
+  function formatWindDirection(value) {{
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return value || '—';
+    const directions = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+    const normalized = ((numeric % 360) + 360) % 360;
+    const label = directions[Math.round(normalized / 22.5) % 16];
+    const degreesText = Number.isInteger(numeric) ? String(numeric) : numeric.toFixed(1).replace(/\.0$/, '');
+    return `${{degreesText}}° ${{label}}`;
+  }}
+
+  function setText(id, value) {{
+    const el = document.getElementById(id);
+    if (el) el.textContent = (value === null || value === undefined || value === '') ? '—' : value;
+  }}
+
+  function renderWeather(data) {{
+    latestWeather = data || {{}};
+    summaryFields.forEach((key) => {{
+      let value = latestWeather[key];
+      if (key === 'winddir') value = formatWindDirection(value);
+      setText(`val-${{key}}`, value);
+    }});
+
+    Object.entries(latestWeather).forEach(([key, rawValue]) => {{
+      let value = rawValue;
+      if (key === 'received_at' || key === 'dateutc') value = formatHumanDate(rawValue);
+      if (key === 'winddir') value = formatWindDirection(rawValue);
+      setText(`detail-${{key}}`, value);
+    }});
+
+    setText('detail-received-at-display', formatHumanDate(latestWeather.received_at));
+    lastWeatherFetchAt = Date.now();
+  }}
+
+  function renderWindows(windows) {{
+    const tbody = document.getElementById('windows-body');
+    const empty = document.getElementById('windows-empty');
+    if (!tbody || !empty) return;
+
+    const rows = Array.isArray(windows) ? windows : [];
+    if (!rows.length) {{
+      tbody.innerHTML = '';
+      empty.hidden = false;
+      return;
+    }}
+
+    empty.hidden = true;
+    tbody.innerHTML = rows.map((window, index) => {{
+      const start = new Date(window.window_start);
+      const end = new Date(window.window_end);
+      const timeLabel = Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())
+        ? '—'
+        : `${{String(start.getHours()).padStart(2, '0')}}:${{String(start.getMinutes()).padStart(2, '0')}}–${{String(end.getHours()).padStart(2, '0')}}:${{String(end.getMinutes()).padStart(2, '0')}}`;
+      const avg = Number(window.avg_windspeed_mph);
+      const gust = Number(window.max_gust_mph);
+      const dirText = formatWindDirection(window.avg_winddir);
+      const dir = typeof dirText === 'string' ? dirText.replace(/^([\d.]+°)\s+/, '') : '—';
+      return `<tr id="window-row-${{index}}"><td data-field="time">${{timeLabel}}</td><td data-field="avg">${{Number.isFinite(avg) ? avg.toFixed(1) : '—'}} mph</td><td data-field="gust">${{Number.isFinite(gust) ? gust.toFixed(1) : '—'}} mph</td><td data-field="dir">${{dir}}</td></tr>`;
+    }}).join('');
+  }}
+
+  async function fetchWeather() {{
+    try {{
+      const response = await fetch('/api/weather', {{ cache: 'no-store' }});
+      if (!response.ok) return;
+      const data = await response.json();
+      renderWeather(data);
+    }} catch (_err) {{
+      // Keep current values on transient fetch errors.
+    }}
+  }}
+
+  async function fetchWindows() {{
+    try {{
+      const response = await fetch('/api/windows', {{ cache: 'no-store' }});
+      if (!response.ok) return;
+      const data = await response.json();
+      renderWindows(data);
+    }} catch (_err) {{
+      // Keep current values on transient fetch errors.
+    }}
+  }}
+
+  function tickLastUpdated() {{
+    const el = document.getElementById('last-updated');
+    if (!el) return;
+    const seconds = Math.max(0, Math.floor((Date.now() - lastWeatherFetchAt) / 1000));
+    el.textContent = seconds <= 1 ? 'updated just now' : `updated ${{seconds}}s ago`;
+  }}
+
+  if (Object.keys(latestWeather).length) {{
+    renderWeather(latestWeather);
+  }}
+  fetchWindows();
+  tickLastUpdated();
+  setInterval(tickLastUpdated, 1000);
+  setInterval(fetchWeather, 10000);
+  setInterval(fetchWindows, 60000);
+}})();
+</script>
+</body>
+</html>'''.format(
+        body=body,
+        summary_fields=json.dumps(SUMMARY_FIELDS),
+        bootstrap_json=bootstrap_json,
+    )
 
 
 def to_float(value):
