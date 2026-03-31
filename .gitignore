@@ -1,0 +1,5 @@
+# Data files (stay on the Pi)
+*.json
+*.jsonl
+__pycache__/
+*.pyc
